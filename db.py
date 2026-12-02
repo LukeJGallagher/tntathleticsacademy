@@ -372,6 +372,23 @@ def _migrate(eng) -> None:
                         elif isinstance(v, (int, float)):
                             default = f" DEFAULT {v}"
                     conn.execute(text(f"ALTER TABLE {q(table.name)} ADD COLUMN {q(col.name)} {coltype}{default}"))
+    if eng.dialect.name == "postgresql":
+        _lock_public_api(eng)
+
+
+def _lock_public_api(eng) -> None:
+    """Supabase publishes every table in the `public` schema on its REST API, reachable with the public
+    (anon/publishable) key. This app never uses that API, so lock it: enable row level security with no
+    policies and revoke the API roles. The app connects as the table owner, which bypasses RLS, so it keeps
+    working. Idempotent; runs on every start so new tables are covered too."""
+    with eng.begin() as conn:
+        roles = {r[0] for r in conn.execute(text(
+            "SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')"))}
+        for table in Base.metadata.sorted_tables:
+            name = eng.dialect.identifier_preparer.quote(table.name)
+            conn.execute(text(f"ALTER TABLE public.{name} ENABLE ROW LEVEL SECURITY"))
+            for role in sorted(roles):
+                conn.execute(text(f"REVOKE ALL ON TABLE public.{name} FROM {role}"))
 
 
 @contextmanager

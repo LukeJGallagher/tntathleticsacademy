@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 from datetime import date, datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -23,6 +24,11 @@ STATUS_COLOUR = {"Present": colors.HexColor("#1E7F4F"), "Late": colors.HexColor(
 H = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=16, leading=20, textColor=BLACK, spaceAfter=3)
 SUB = ParagraphStyle("s", fontName="Helvetica", fontSize=9.5, textColor=GREY, leading=13)
 CELL = ParagraphStyle("c", fontName="Helvetica", fontSize=9, leading=11)
+
+
+def _x(text) -> str:
+    """Escape text for ReportLab Paragraph markup (names/labels must not inject tags)."""
+    return xml_escape("" if text is None else str(text))
 
 
 def _header(canvas, doc, club: str, title: str):
@@ -61,8 +67,8 @@ def athlete_statement(club: str, athlete: str, category: str, start: date, end: 
     denom = attended + n["Absent"]
     rate = f"{100 * attended / denom:.0f}%" if denom else "—"
 
-    story = [Paragraph(athlete, H),
-             Paragraph(f"{category or ''}{' · ' if category else ''}Attendance {start:%d %b %Y} to {end:%d %b %Y}", SUB),
+    story = [Paragraph(_x(athlete), H),
+             Paragraph(f"{_x(category)}{' · ' if category else ''}Attendance {start:%d %b %Y} to {end:%d %b %Y}", SUB),
              Spacer(1, 6 * mm)]
     summary = Table([["Sessions attended", "Present", "Late", "Absent", "Sick / excused", "Attendance"],
                      [str(attended), str(n["Present"]), str(n["Late"]), str(n["Absent"]),
@@ -79,7 +85,7 @@ def athlete_statement(club: str, athlete: str, category: str, start: date, end: 
     if rows:
         data = [["Date", "Session", "Status", "Recorded by"]]
         for r in sorted(rows, key=lambda r: r["Date"]):
-            data.append([r["Date"].strftime("%a %d %b %Y"), Paragraph(str(r["Session"]), CELL), r["Status"],
+            data.append([r["Date"].strftime("%a %d %b %Y"), Paragraph(_x(r["Session"]), CELL), r["Status"],
                          r.get("Recorded by") or ""])
         t = Table(data, colWidths=[34 * mm, 82 * mm, 24 * mm, 40 * mm], repeatRows=1)
         style = [("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 9), ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import os
+import re
 import secrets
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -30,8 +32,49 @@ def asset_b64(name: str) -> str:
 
 
 def demo_mode() -> bool:
-    default = "1" if db.database_url().startswith("sqlite") else "0"
-    return (db.secret("DEMO_MODE", default) or default) == "1"
+    """Demo (fictional data + demo logins on the sign-in page) only when explicitly switched on with
+    DEMO_MODE=1. Never by default: a lost DATABASE_URL secret must not open a demo admin login."""
+    return (db.secret("DEMO_MODE", "0") or "0").strip() == "1"
+
+
+# --------------------------------------------------------------------------- safe display / export
+
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:])")
+
+
+def md(text) -> str:
+    """Escape user-entered text for st.markdown/st.caption: no links, images, HTML or formatting
+    can be smuggled in (e.g. a parent's sickness note containing ![](http://tracker))."""
+    if text is None:
+        return ""
+    return _MD_SPECIAL.sub(r"\\\1", str(text)).replace("\n", " ")
+
+
+def h(text) -> str:
+    """Escape text going into unsafe_allow_html blocks."""
+    return html.escape("" if text is None else str(text), quote=True)
+
+
+def log_export(name: str) -> None:
+    """on_click for every download button: records who took which file (append-only audit log)."""
+    me = user()
+    import auth
+    with db.session() as s:
+        auth.audit(s, me.get("name") or "?", me.get("role"), "export.download", name)
+
+
+def safe_export(df):
+    """Neutralise spreadsheet formula injection in CSV/Excel exports: a cell starting with = + - @ or a
+    control character is prefixed with ' so Excel shows it as text instead of running it."""
+    import pandas as pd
+    if df is None or getattr(df, "empty", True):
+        return df
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object:
+            out[col] = out[col].map(lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")
+                                    else v)
+    return out
 
 
 def inject_css() -> None:
@@ -103,14 +146,14 @@ def hero(title: str, subtitle: str = "", photo: str | None = "hero.jpg", tall: b
         bg = (f"background-image: linear-gradient(90deg, rgba(0,0,0,.94) 0%, rgba(0,0,0,.78) 45%, rgba(0,0,0,.35) 100%),"
               f" url(data:image/jpeg;base64,{p}); background-size: cover; background-position: center 40%;")
     height = "min-height: 240px;" if tall else "min-height: 150px;"
-    st.markdown(f'<div class="tnt-hero" style="{bg}{height}">{img}<div><h1>{title}</h1><p>{subtitle}</p></div></div>',
+    st.markdown(f'<div class="tnt-hero" style="{bg}{height}">{img}<div><h1>{h(title)}</h1><p>{h(subtitle)}</p></div></div>',
                 unsafe_allow_html=True)
 
 
 def page_header(title: str, subtitle: str | None = None, cfg: dict | None = None) -> None:
     club = (cfg or {}).get("club_name", "")
     if club:
-        st.markdown(f'<div class="tnt-eyebrow">{club}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="tnt-eyebrow">{h(club)}</div>', unsafe_allow_html=True)
     st.title(title)
     if subtitle:
         st.caption(subtitle)
@@ -154,7 +197,7 @@ def badge(label: str, colour: str = "gray") -> str:
 
 def avatar(name: str) -> str:
     initials = "".join(p[0] for p in name.split()[:2]).upper()
-    return f'<div class="tnt-avatar">{initials}</div>'
+    return f'<div class="tnt-avatar">{h(initials)}</div>'
 
 
 def money(v, cfg) -> str:
@@ -267,7 +310,8 @@ def revoke_user_sessions(s, user_id: int) -> None:
 def user() -> dict:
     """The signed-in staff user. Re-validated against the session store on every call, so callbacks
     (which run before the page script) never act for a signed-out, expired or disabled user."""
-    if os.environ.get("ROLLCALL_TEST") == "1" and "_test_user" in st.session_state:
+    if (os.environ.get("ROLLCALL_TEST") == "1" and "_test_user" in st.session_state
+            and db.database_url().startswith("sqlite")):  # test harness only; never against a real database
         return st.session_state["_test_user"] or {}
     if not st.session_state.get("auth") and not _cookie_token():
         return {}

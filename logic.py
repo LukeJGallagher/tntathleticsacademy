@@ -291,7 +291,9 @@ def reinstate(s, athlete_id: int, session_id: int, d: date, staff: bool = True) 
     b = _get_booking(s, athlete_id, session_id, d)
     if b is None:
         return "none"
-    if not staff and b.status == "cancelled" and day_roster(s, sess, d)["spots"] <= 0:
+    if not staff and b.status != "cancelled":
+        return "none"  # parents can only undo a real cancellation (stale tabs can't jump the waitlist)
+    if not staff and day_roster(s, sess, d)["spots"] <= 0:
         if _is_regular(sess, athlete_id):
             return "full"
         b.status, b.reason, b.created_at = "waitlist", None, utcnow()
@@ -765,8 +767,13 @@ def create_request(s, kids: list[tuple[Athlete, dict]], due: date | None, cfg: d
 
 
 def settle_request(s, req, pay_date: date, method: str, cfg: dict, stack: bool = True) -> list[PaymentBlock]:
-    """Mark a request paid: every child gets their block (sharing one family reference)."""
-    if req.status == "paid":
+    """Mark a request paid: every child gets their block (sharing one family reference).
+    Only open requests can be settled, and the row is locked first (Postgres), so two admin tabs or a
+    double import can't pay the same request twice."""
+    from db import PaymentRequest
+    req = s.scalar(select(PaymentRequest).where(PaymentRequest.id == req.id)
+                   .with_for_update().execution_options(populate_existing=True))
+    if req is None or req.status not in ("open", "link_sent"):
         return []
     items = json.loads(req.items)
     if len(items) > 1:
@@ -945,6 +952,32 @@ def category_for_age(age: int | None, cfg: dict) -> str | None:
         if b and b[0] <= age <= b[1]:
             return c
     return None
+
+
+# --------------------------------------------------------------------------- data deletion (right to erasure)
+
+def delete_athlete(s, athlete_id: int) -> dict[str, int]:
+    """Permanently remove an athlete and everything linked to them. Returns row counts deleted.
+    Payment requests covering several children keep the siblings' lines; a request left empty is removed."""
+    from db import PaymentRequest
+    counts = {}
+    for model, label in ((Attendance, "attendance"), (Booking, "bookings"), (HealthEvent, "health"),
+                         (Reminder, "reminders"), (PaymentBlock, "payments")):
+        counts[label] = s.execute(delete(model).where(model.athlete_id == athlete_id)).rowcount or 0
+    s.execute(delete(session_athletes).where(session_athletes.c.athlete_id == athlete_id))
+    for req in s.scalars(select(PaymentRequest)).all():
+        items = json.loads(req.items)
+        keep = [i for i in items if i.get("athlete_id") != athlete_id]
+        if len(keep) != len(items):
+            if keep:
+                req.items, req.amount = json.dumps(keep), sum(i["amount"] for i in keep)
+            else:
+                s.delete(req)
+    a = s.get(Athlete, athlete_id)
+    if a:
+        s.delete(a)
+    s.flush()
+    return counts
 
 
 # --------------------------------------------------------------------------- misc

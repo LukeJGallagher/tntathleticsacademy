@@ -20,8 +20,11 @@ def _change():
             auth.audit(s, u.full_name, u.role, "password.change_failed")
             st.session_state["acc_msg"] = ("error", "Your current password isn't right.")
             return
-        if len(new) < auth.MIN_PASSWORD:
-            st.session_state["acc_msg"] = ("error", f"The new password needs at least {auth.MIN_PASSWORD} characters.")
+        if problem := auth.password_problem(new, u.username, u.full_name):
+            st.session_state["acc_msg"] = ("error", problem)
+            return
+        if auth.verify_password(u.password_hash, new):
+            st.session_state["acc_msg"] = ("error", "That's your current password. Choose a new one.")
             return
         if new != again:
             st.session_state["acc_msg"] = ("error", "The two new passwords don't match.")

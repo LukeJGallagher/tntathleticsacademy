@@ -184,7 +184,8 @@ def _tab_profile(s, a, admin, cfg):
                 "Coach notes": a.notes or "—"}
         c1, c2 = st.columns(2)
         for i, (k, v) in enumerate(info.items()):
-            (c1 if i % 2 == 0 else c2).markdown(f"<span class='tnt-muted'>{k}</span><br>{v}", unsafe_allow_html=True)
+            (c1 if i % 2 == 0 else c2).markdown(f"<span class='tnt-muted'>{ui.h(k)}</span><br>{ui.h(v)}",
+                                                unsafe_allow_html=True)
         return
     sessions = logic.list_sessions(s, {"role": "admin"}, cfg)
     with st.form(f"prof_{a.id}"):
@@ -376,3 +377,27 @@ def _tab_family(s, a, cfg, d):
     links = logic.contact_links(a, msg, cfg)
     if "WhatsApp" in links:
         st.link_button("Send code to parent on WhatsApp", links["WhatsApp"], icon=":material/chat:")
+
+    with st.expander("Delete this athlete and all their data", icon=":material/delete_forever:"):
+        st.caption("For a family's request to have their data removed. This permanently deletes the profile, "
+                   "attendance, bookings, health notes, reminders and payment records. It can't be undone; take a "
+                   "backup first (Settings → Backup) if you might need the records. To keep history instead, "
+                   "switch the athlete to Inactive on the Profile tab.")
+        st.text_input(f"Type DELETE {a.first_name.upper()} to confirm", key=f"del_confirm_{a.id}")
+        st.button("Delete permanently", key=f"del_{a.id}", type="primary", icon=":material/delete_forever:",
+                  on_click=_delete_athlete, args=(a.id, f"DELETE {a.first_name.upper()}"))
+
+
+def _delete_athlete(aid, phrase):
+    if not ui.is_admin():
+        return
+    if (st.session_state.get(f"del_confirm_{aid}") or "").strip().upper() != phrase:
+        st.toast("Type the confirmation exactly to delete.", icon=":material/error:")
+        return
+    with db.session() as s:
+        a = s.get(Athlete, aid)
+        name = a.name if a else str(aid)
+        counts = logic.delete_athlete(s, aid)
+        auth.audit(s, ui.user().get("name"), "admin", "athlete.delete", name, counts)
+    st.session_state.pop("ath_open", None)
+    st.toast(f"{name} and all their records were deleted.", icon=":material/delete_forever:")

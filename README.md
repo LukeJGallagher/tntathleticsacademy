@@ -92,7 +92,18 @@ endpoint); until then use *Check payment* or Import.
 
 ## Security
 
-- Staff passwords: argon2id; 5 failed attempts locks the account (admin unlocks).
+- First admin on a real database needs the `SETUP_TOKEN` secret. Demo mode (sample data + public demo
+  logins) only runs with `DEMO_MODE = "1"` and can never be loaded into a real deployment.
+- Supabase: the app enables RLS and revokes the public API roles on every start; also switch off the Data API.
+- Staff passwords: argon2id; common passwords and ones containing the name/username refused; temporary
+  passwords must be changed before anything else opens. 5 failed attempts locks the account for 15 minutes
+  (admin can unlock); per-address throttles on staff sign-in and family codes; one error message for every
+  failure, with constant-time handling of unknown usernames.
+- Coaches: own sessions only, attendance edits within ±7 days, every change and make-up add is audited.
+- User-entered text is escaped on screen and in PDFs; CSV/Excel exports neutralise formula cells; every
+  download is audited. Backups exclude sign-in tokens; restore signs everyone out and keeps the audit log.
+- Parents see a privacy notice (Settings → Club); admins can delete an athlete and all their data on request.
+- Visitors never see error details (`showErrorDetails = "none"`).
 - Sessions are server-side (cookie holds a random token; only its SHA-256 is stored), 2 h idle / 12 h max,
   revoked on sign-out, account disable or password reset.
 - Coach scope is applied in the database queries, not just hidden in the UI.

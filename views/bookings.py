@@ -106,7 +106,7 @@ def render():
                         st.subheader("Out sick")
                         st.caption("On the sick list, so not coming. Their place is free.")
                         for a, ev in r["sick"]:
-                            st.markdown(f"{a.name} · {ev.kind}: {ev.description or ''} · back {logic.fmt_date(ev.expected_return)}")
+                            st.markdown(f"{a.name} · {ui.md(ev.kind)}: {ui.md(ev.description)} · back {logic.fmt_date(ev.expected_return)}")
                 with st.container(border=True):
                     st.subheader("Waitlist")
                     if not r["waitlist"]:
@@ -124,7 +124,7 @@ def render():
                         st.caption("None")
                     for a, b in r["cancelled"]:
                         c = st.columns([3, 1.4], vertical_alignment="center")
-                        c[0].markdown(f"{a.name} · {b.reason or ''} {ui.badge('by parent', 'gray') if b.source == 'parent' else ''}")
+                        c[0].markdown(f"{a.name} · {ui.md(b.reason)} {ui.badge('by parent', 'gray') if b.source == 'parent' else ''}")
                         c[1].button("Reinstate", key=f"bki_{sid}_{d}_{a.id}", on_click=_do, args=("reinstate", a.id, sid, d),
                                     width="stretch")
                 with st.container(border=True):

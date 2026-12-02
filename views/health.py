@@ -56,9 +56,9 @@ def render():
             overdue = ev.expected_return and ev.expected_return < d
             with st.container(border=True):
                 c = st.columns([3, 2, 1.3], vertical_alignment="center")
-                c[0].markdown(f"**{ev.athlete.name}** · {ev.kind}: {ev.description or '—'}  "
+                c[0].markdown(f"**{ev.athlete.name}** · {ui.md(ev.kind)}: {ui.md(ev.description) or '—'}  "
                               + (ui.badge("Return overdue", "red") if overdue else ""))
-                c[0].caption(f"Reported by {ev.reported_by or '—'}" + (f" · {ev.notes}" if ev.notes else ""))
+                c[0].caption(f"Reported by {ui.md(ev.reported_by) or '—'}" + (f" · {ui.md(ev.notes)}" if ev.notes else ""))
                 c[1].markdown(f"Out **{(d - ev.start_date).days} days** (from {ev.start_date:%d %b})  \n"
                               f"Expected back: **{logic.fmt_date(ev.expected_return)}**")
                 c[2].button("Back today", key=f"back_{ev.id}", on_click=_back, args=(ev.id,), type="primary",
@@ -85,8 +85,9 @@ def render():
                                 "Days out": ((e.returned_date or d) - e.start_date).days,
                                 "Reported by": e.reported_by, "Notes": e.notes} for e in evs])
             st.dataframe(df, hide_index=True, width="stretch", height=300)
-            st.download_button("Download CSV", df.to_csv(index=False).encode(), "health_history.csv", "text/csv",
-                               icon=":material/download:")
+            st.download_button("Download CSV", ui.safe_export(df).to_csv(index=False).encode(), "health_history.csv", "text/csv",
+                               icon=":material/download:",
+                       on_click=ui.log_export, args=("health:download_csv",))
         else:
             st.caption("Nothing logged yet.")
 

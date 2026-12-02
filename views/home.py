@@ -1,4 +1,5 @@
 """Landing page: staff sign in, parent family code, first-run admin setup."""
+import hmac
 from datetime import datetime, timedelta
 
 import streamlit as st
@@ -12,27 +13,54 @@ import ui
 MAX_PARENT_TRIES = 10
 
 
+# Guessing throttles, shared across all browser sessions on this server process.
+# Per visitor IP (st.context.ip_address) with a higher global ceiling as a backstop.
+_FAILS: dict[str, list[datetime]] = {}
+WINDOW = timedelta(minutes=10)
+PER_IP_MAX = {"staff": 10, "code": 10}
+GLOBAL_MAX = {"staff": 60, "code": 40}
+
+
+def _ip() -> str:
+    try:
+        return st.context.ip_address or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _blocked(kind: str) -> bool:
+    now = datetime.now()
+    for k in list(_FAILS):
+        _FAILS[k] = [t for t in _FAILS[k] if now - t < WINDOW]
+    return (len(_FAILS.get(f"{kind}:{_ip()}", [])) >= PER_IP_MAX[kind]
+            or len(_FAILS.get(f"{kind}:*", [])) >= GLOBAL_MAX[kind])
+
+
+def _fail(kind: str) -> None:
+    now = datetime.now()
+    _FAILS.setdefault(f"{kind}:{_ip()}", []).append(now)
+    _FAILS.setdefault(f"{kind}:*", []).append(now)
+
+
 def _staff_login():
+    if _blocked("staff"):
+        st.session_state["login_error"] = "Too many failed sign-ins. Please wait 10 minutes and try again."
+        with db.session() as s:
+            auth.audit(s, (st.session_state.get("li_user") or "?")[:60], None, "login.throttled", _ip())
+        return
     with db.session() as s:
         u, msg = auth.authenticate(s, st.session_state.get("li_user", ""), st.session_state.get("li_pass", ""))
         uid = u.id if u else None
     if uid:  # after commit, so the session row can reference the user
         ui.sign_in(uid)
     else:
+        _fail("staff")
         st.session_state["login_error"] = msg
 
 
-# Family-code guessing throttle, shared across all browser sessions on this server process
-_CODE_FAILS: list[datetime] = []
-CODE_WINDOW = timedelta(minutes=10)
-CODE_MAX_FAILS = 30
-
-
 def _parent_login():
-    now = datetime.now()
-    _CODE_FAILS[:] = [t for t in _CODE_FAILS if now - t < CODE_WINDOW]
     tries = st.session_state.get("parent_tries", 0)
-    if tries >= MAX_PARENT_TRIES or len(_CODE_FAILS) >= CODE_MAX_FAILS:
+    if tries >= MAX_PARENT_TRIES or _blocked("code"):
         st.session_state["parent_error"] = "Too many attempts. Please wait a few minutes or contact the academy."
         return
     code = (st.session_state.get("pc_code") or "").strip().upper()
@@ -43,13 +71,27 @@ def _parent_login():
             ui.sign_out()  # a parent code on a staff browser ends the staff session
         st.session_state["parent_code"] = code
     else:
-        _CODE_FAILS.append(now)
+        _fail("code")
         st.session_state["parent_tries"] = tries + 1
         st.session_state["parent_error"] = "That code wasn't recognised. Check the message from the academy."
 
 
+def _setup_token() -> str | None:
+    """On a real (non-SQLite) database the first-admin form needs SETUP_TOKEN from the app's secrets,
+    so nobody who finds the URL before the owner can create the admin. Local SQLite needs none."""
+    if db.database_url().startswith("sqlite"):
+        return None
+    return db.secret("SETUP_TOKEN") or ""
+
+
 def _create_admin():
     g = st.session_state.get
+    token = _setup_token()
+    if token is not None:
+        if not token or not hmac.compare_digest(token.encode(), (g("fa_token") or "").strip().encode()):
+            _fail("staff")
+            st.session_state["setup_error"] = "That setup code isn't right."
+            return
     if g("fa_pass") != g("fa_pass2"):
         st.session_state["setup_error"] = "Passwords don't match."
         return
@@ -57,7 +99,10 @@ def _create_admin():
         with db.session() as s:
             if auth.user_count(s):  # someone beat us to it
                 return
-            u = auth.create_user(s, g("fa_user") or "admin", g("fa_name") or "Admin", "admin", g("fa_pass") or "")
+            if not (g("fa_user") or "").strip():
+                st.session_state["setup_error"] = "Choose a username."
+                return
+            u = auth.create_user(s, g("fa_user"), g("fa_name") or "Admin", "admin", g("fa_pass") or "")
             auth.audit(s, u.full_name, "admin", "user.create", u.username, "first-run admin")
             uid = u.id
     except ValueError as e:
@@ -77,12 +122,19 @@ def render():
         st.info(msg)
 
     if n_users == 0 and not ui.demo_mode():
+        token = _setup_token()
         with st.container(border=True):
             st.subheader("Set up the admin account")
+            if token == "":
+                st.warning("Admin setup is locked. Add a `SETUP_TOKEN` to the app's secrets (any long random "
+                           "phrase), reboot, then enter it here.", icon=":material/lock:")
+                return
             st.caption("First run. This account controls everything: staff logins, payments, settings.")
             with st.form("first_admin"):
+                if token is not None:
+                    st.text_input("Setup code (from the app's secrets)", type="password", key="fa_token")
                 st.text_input("Your name", key="fa_name")
-                st.text_input("Username", value="admin", key="fa_user")
+                st.text_input("Username", key="fa_user", placeholder="e.g. brendan")
                 st.text_input("Password (8+ characters)", type="password", key="fa_pass")
                 st.text_input("Confirm password", type="password", key="fa_pass2")
                 st.form_submit_button("Create admin account", type="primary", on_click=_create_admin)
@@ -111,6 +163,8 @@ def render():
             st.error(err)
         if cfg.get("club_phone"):
             st.caption(f"No code? WhatsApp the academy on {cfg['club_phone']}.")
+        with st.expander("How we use your family's data", icon=":material/shield_person:"):
+            st.caption(ui.md(cfg.get("privacy_notice")))
 
     with db.session() as s:
         show_demo = ui.demo_mode() and sample.has_sample(s)

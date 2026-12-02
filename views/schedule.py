@@ -199,9 +199,9 @@ def render():
                 tag = " · ended" if ended else (f" · from {x.starts_on:%d %b}" if upcoming else "")
                 col.markdown(f"<div style='border-left:4px solid {'#54595F' if ended else '#2D98C6'};background:#1B1D20;"
                              f"border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:.85rem;"
-                             f"opacity:{.55 if ended else 1}'><b>{x.start_time}</b> {x.label}<br>"
-                             f"<span class='tnt-muted'>{x.coach.name if x.coach else '—'} · {regs}/{x.capacity}"
-                             f"{'<br>' + x.location if x.location else ''}{' · ' + x.programme if x.programme else ''}"
+                             f"opacity:{.55 if ended else 1}'><b>{ui.h(x.start_time)}</b> {ui.h(x.label)}<br>"
+                             f"<span class='tnt-muted'>{ui.h(x.coach.name) if x.coach else '—'} · {regs}/{x.capacity}"
+                             f"{'<br>' + ui.h(x.location) if x.location else ''}{' · ' + ui.h(x.programme) if x.programme else ''}"
                              f"<br>{x.term_label()}{tag}</span></div>", unsafe_allow_html=True)
 
         st.write("")

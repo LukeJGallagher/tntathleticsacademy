@@ -1,12 +1,15 @@
 [server]
 headless = true
 runOnSave = false
+enableXsrfProtection = true
+maxUploadSize = 20          # MB: backup restore and payment imports only
 
 [browser]
 gatherUsageStats = false
 
 [client]
 toolbarMode = "minimal"
+showErrorDetails = "none"   # never show tracebacks to visitors; details go to the server log
 
 # Dark theme to match tntathleticsacademy.com: near-black, white logo, brand blue accent.
 [theme]

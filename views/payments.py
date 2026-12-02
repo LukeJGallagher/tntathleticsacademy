@@ -1,5 +1,6 @@
 """Payments (admin): balances, record single or family payments, WhatsApp reminders, history."""
 import json
+import re
 from collections import defaultdict
 from datetime import timedelta
 
@@ -82,8 +83,9 @@ def _balances(s, athletes, cfg, d):
                      "Left": st.column_config.NumberColumn(help="Paid-for sessions (incl. credits) minus sessions used"),
                      "Extended (days)": st.column_config.NumberColumn("Ext. days"),
                  })
-    st.download_button("Download CSV", show.to_csv(index=False).encode(), f"balances_{d}.csv", "text/csv",
-                       icon=":material/download:")
+    st.download_button("Download CSV", ui.safe_export(show).to_csv(index=False).encode(), f"balances_{d}.csv", "text/csv",
+                       icon=":material/download:",
+                       on_click=ui.log_export, args=("payments:download_csv",))
     rules = [f"Sick and excused never use a paid session"
              + (", and they extend the block end date" if cfg.get("extend_for_sick", "1") == "1" else ""),
              "Absences " + ("use a paid session" if cfg.get("deduct_absences") == "1" else "don't use a paid session")
@@ -321,10 +323,11 @@ def _upcoming(s, athletes, cfg, d):
         st.dataframe(wk, hide_index=True, width="stretch",
                      column_config={"Week of": st.column_config.DateColumn(format="ddd DD MMM"),
                                     "Amount": st.column_config.NumberColumn(format=f"{cfg['currency']} %.0f")})
-        st.download_button("Download CSV", pd.DataFrame([{
+        st.download_button("Download CSV", ui.safe_export(pd.DataFrame([{
             "Family": r["lead"].guardian_name or r["lead"].name, "Children": ", ".join(a.first_name for a, *_ in r["kids"]),
             "Due": r["due"], "Amount": r["amount"], "Request": r["request"].reference if r["request"] else ""}
-            for r in rows]).to_csv(index=False).encode(), f"upcoming_{d}.csv", "text/csv", icon=":material/download:")
+            for r in rows])).to_csv(index=False).encode(), f"upcoming_{d}.csv", "text/csv", icon=":material/download:",
+                       on_click=ui.log_export, args=("payments:download_csv",))
     for r in rows:
         lead = r["lead"]
         key = f"up_{r['key']}"
@@ -474,29 +477,38 @@ def _import(s, cfg, d):
                                                           "amount": ["amount", "total"], "status": ["status"],
                                                           "date": ["date", "time"]}[k]), key=f"imp_{k}")
             for i, (k, label) in enumerate(IMPORT_FIELDS.items())}
-    if pick["reference"] == "—":
-        st.info("Pick the column that holds the reference.")
+    if pick["reference"] == "—" or pick["amount"] == "—":
+        st.info("Pick the columns that hold the **reference** and the **amount**. Both are needed so a payment "
+                "is only matched when the money is right.")
         return
     open_reqs = {r.reference.upper(): r for r in s.scalars(select(PaymentRequest).where(
         PaymentRequest.status.in_(["open", "link_sent"])))}
-    matches, rows = [], []
+    ref_re = re.compile(r"\bTNT-[A-Z0-9]{6}\b")
+    matches, rows, seen = [], [], set()
     for _, row in df.iterrows():
-        text = " ".join(str(row[x]) for x in [pick["reference"]] if x != "—").upper()
-        ref = next((k for k in open_reqs if k in text), None)
+        text = str(row[pick["reference"]]).upper()
+        found = ref_re.findall(text)  # whole reference tokens only; no partial / substring matches
+        ref = found[0] if len(found) == 1 and found[0] in open_reqs else None
         ok_status = pick["status"] == "—" or str(row[pick["status"]]).strip().lower() in (
             "paid", "success", "successful", "completed", "captured", "2", "approved")
-        amt = pd.to_numeric(row[pick["amount"]], errors="coerce") if pick["amount"] != "—" else None
+        amt = pd.to_numeric(row[pick["amount"]], errors="coerce")
         req = open_reqs.get(ref) if ref else None
-        amount_ok = req is None or amt is None or pd.isna(amt) or abs(float(amt) - req.amount) < 0.01
-        pay_date = pd.to_datetime(row[pick["date"]], errors="coerce", dayfirst=True).date() \
-            if pick["date"] != "—" and not pd.isna(pd.to_datetime(row[pick["date"]], errors="coerce", dayfirst=True)) else None
-        verdict = ("Will mark paid" if req and ok_status and amount_ok else
+        amount_ok = req is not None and not pd.isna(amt) and abs(float(amt) - req.amount) < 0.01
+        pay_date = None
+        if pick["date"] != "—":
+            parsed = pd.to_datetime(row[pick["date"]], errors="coerce", dayfirst=True)
+            if not pd.isna(parsed) and d - timedelta(days=90) <= parsed.date() <= d:
+                pay_date = parsed.date()  # only plausible dates; otherwise today
+        duplicate = req is not None and req.id in seen
+        verdict = ("Duplicate row: ignored" if duplicate else
+                   "Will mark paid" if req and ok_status and amount_ok else
                    "Amount differs: check" if req and not amount_ok else
                    "Not paid status" if req else "No matching request")
         rows.append({"Reference": text[:40], "Matched": req.reference if req else "", "Amount": amt,
                      "Expected": req.amount if req else None, "Result": verdict})
         if verdict == "Will mark paid":
             matches.append((req.id, pay_date))
+            seen.add(req.id)
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
     st.button(f"Mark {len(matches)} request(s) paid", type="primary", disabled=not matches,
               on_click=_apply_import, args=(matches,), icon=":material/done_all:")
@@ -522,8 +534,9 @@ def _history(s, cfg):
         m[2].metric("Family payments", df["Family payment"].replace("", pd.NA).nunique())
         st.dataframe(df, hide_index=True, width="stretch", height=360,
                      column_config={"Amount": st.column_config.NumberColumn(format=f"{cfg['currency']} %.0f")})
-        st.download_button("Download payments CSV", df.to_csv(index=False).encode(), "payments.csv", "text/csv",
-                           icon=":material/download:")
+        st.download_button("Download payments CSV", ui.safe_export(df).to_csv(index=False).encode(), "payments.csv", "text/csv",
+                           icon=":material/download:",
+                       on_click=ui.log_export, args=("payments:download_payments_csv",))
     st.subheader("Reminders sent")
     rem = s.scalars(select(Reminder).order_by(Reminder.sent_on.desc()).limit(300)).all()
     if rem:

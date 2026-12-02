@@ -165,4 +165,6 @@ def render():
             st.caption("No sessions in the next two weeks.")
         st.caption(f"Changes close {cutoff} hours before a session. If a session is full you can join the waitlist; "
                    f"you'll be moved in automatically if a place opens.")
+        with st.expander("How we use your family's data", icon=":material/shield_person:"):
+            st.caption(ui.md(cfg.get("privacy_notice")))
         st.button("Sign out", on_click=_sign_out, icon=":material/logout:", type="tertiary")

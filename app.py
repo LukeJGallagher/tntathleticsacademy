@@ -132,8 +132,10 @@ if user:
             st.caption(":material/science: Demo mode: fictional data")
 
 if user and user.get("must_change") and nav.url_path != "account":
-    st.warning("You're using a temporary password. Please set your own now.", icon=":material/key:")
-    st.page_link(pages["account"], label="Change my password", icon=":material/arrow_forward:")
+    # Temporary passwords are for first sign-in only: nothing else opens until the person sets their own.
+    st.warning("You're signed in with a temporary password. Set your own password to continue.", icon=":material/key:")
+    st.page_link(pages["account"], label="Set my password", icon=":material/arrow_forward:")
+    st.stop()
 _tick(f"nav built, running page {nav.url_path or 'home'}")
 nav.run()
 _tick("page done")

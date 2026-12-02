@@ -43,7 +43,7 @@ def _excel(sheets: dict[str, pd.DataFrame], title: str) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         for sheet, frame in sheets.items():
-            frame.to_excel(xw, index=False, sheet_name=sheet[:31], startrow=2)
+            ui.safe_export(frame).to_excel(xw, index=False, sheet_name=sheet[:31], startrow=2)
             ws = xw.sheets[sheet[:31]]
             ws["A1"] = f"{title}: {sheet}"
             ws.freeze_panes = "B4"
@@ -63,7 +63,7 @@ def _table(df, name, excel: dict | None = None, title="", hide=()):
                                 "Last attended": st.column_config.DateColumn(format="DD MMM YYYY"),
                                 "Dates attended": st.column_config.TextColumn(width="large")})
     c1, c2, _ = st.columns([1, 1, 3])
-    c1.download_button("Download CSV", df.to_csv(index=False).encode(), f"{name}.csv", "text/csv",
+    c1.download_button("Download CSV", ui.safe_export(df).to_csv(index=False).encode(), f"{name}.csv", "text/csv",
                        key=f"dl_{name}", icon=":material/download:", on_click=_logged, args=(name,), width="stretch")
     if excel:
         c2.download_button("Download Excel", _excel(excel, title), f"{name}.xlsx",

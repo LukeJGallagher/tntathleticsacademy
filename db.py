@@ -310,20 +310,21 @@ def explain_connection_error(e: Exception, url: str) -> str:
     if "password authentication failed" in msg:
         return ("The database password in DATABASE_URL is wrong. Paste the password again (no [ ] brackets). "
                 "If it contains @ # / ? % or :, reset it in Supabase to letters and numbers only.")
+    # Shown on a public page, so no host or username: just which kind of mistake it is.
     if "tenant or user not found" in msg or "no such user" in msg:
-        return (f"The database username '{user}' isn't recognised. For Supabase's pooler it must be "
-                "'postgres.<project-id>' (e.g. postgres.amkbd…).")
+        return ("The database username in DATABASE_URL isn't recognised. For Supabase's pooler it must be "
+                "'postgres.<project-id>'.")
     if any(k in msg for k in ("could not translate host name", "network is unreachable", "timeout",
                               "timed out", "name or service not known", "connection refused")):
-        hint = (" This is the Direct connection address, which Streamlit Cloud can't reach: use the "
-                "Session pooler URI (…pooler.supabase.com:5432) from Supabase → Connect → Connection String."
-                if host.startswith("db.") else "")
-        return f"Can't reach the database server at {host}.{hint}"
+        hint = (" It's the Direct connection address, which Streamlit Cloud can't reach: use the "
+                "Session pooler URI from Supabase → Connect."
+                if host.startswith("db.") else " Check the host part of DATABASE_URL.")
+        return f"Can't reach the database server.{hint}"
     if "no module named" in msg:
-        return f"The database driver isn't installed ({msg}). Check requirements.txt and redeploy."
+        return "The database driver isn't installed. Check requirements.txt and redeploy."
     if "ssl" in msg:
-        return f"The database at {host} refused the secure connection. Check you copied the Session pooler URI."
-    return f"Can't connect to the database at {host}. Check DATABASE_URL in the app's secrets."
+        return "The database refused the secure connection. Check you copied the Session pooler URI."
+    return "Can't connect to the database. Check DATABASE_URL in the app's secrets."
 
 
 def get_engine():
@@ -422,6 +423,12 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "timezone": "Asia/Qatar",
     "club_phone": "+974 5529 7579",
     "app_url": "",
+    "privacy_notice": (
+        "TNT Athletics Academy keeps your child's name, date of birth, contact details, attendance, health notes "
+        "you share with us, and payment records, only to run training safely and manage bookings and fees. "
+        "Only academy staff can see them; coaches see only their own sessions. Data is stored securely with our "
+        "cloud database provider. You can ask us at any time to see, correct or delete your family's data."
+    ),
     "categories": "3–6 years\n7–12 years\n13+ years",
     "programmes": "Athletics\nSports Speed\nSchools (ECA/ASA)\nCompetition squad",
     "locations": "UDST",

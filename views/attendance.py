@@ -2,6 +2,7 @@
 import streamlit as st
 from sqlalchemy import select
 
+import auth
 import db
 import logic
 import ui
@@ -15,31 +16,63 @@ def _bump():
     st.session_state["att_ver"] = st.session_state.get("att_ver", 0) + 1
 
 
+COACH_EDIT_DAYS = 7  # coaches may change attendance within ±7 days of today; admin any date
+
+
+def _allowed(s, user, d, sid) -> str | None:
+    """Server-side checks for every attendance write. Returns a reason to refuse, or None."""
+    if not user:
+        return "Please sign in again."
+    cfg = db.get_settings(s)
+    vis = logic.visible_session_ids(s, user, cfg)
+    if vis is not None and sid not in vis:
+        return "That isn't one of your sessions."
+    if user.get("role") != "admin" and abs((d - logic.today(cfg)).days) > COACH_EDIT_DAYS:
+        return f"Coaches can change attendance within {COACH_EDIT_DAYS} days. Ask the admin for older dates."
+    return None
+
+
 def _save(d, sid, aid, key, by):
-    if not ui.user():
-        return
+    user = ui.user()
     with db.session() as s:
-        logic.set_mark(s, d, sid, aid, st.session_state.get(key), by)
+        if reason := _allowed(s, user, d, sid):
+            st.toast(reason, icon=":material/lock:")
+            _bump()  # redraw the row with the stored value
+            return
+        old = logic.marks_for(s, d, sid).get(aid)
+        new = st.session_state.get(key)
+        logic.set_mark(s, d, sid, aid, new, by)
+        if old != new and (old is not None or user.get("role") != "admin" or d != logic.today(db.get_settings(s))):
+            auth.audit(s, user.get("name"), user.get("role"), "attendance.change",
+                       f"{d} session {sid} athlete {aid}", {"from": old, "to": new})
 
 
 def _rest(d, sid, by):
-    if not ui.user():
-        return
+    user = ui.user()
     with db.session() as s:
+        if reason := _allowed(s, user, d, sid):
+            st.toast(reason, icon=":material/lock:")
+            return
         n = logic.mark_rest_present(s, d, s.get(TrainingSession, sid), by)
+        auth.audit(s, user.get("name"), user.get("role"), "attendance.mark_rest", f"{d} session {sid}", {"marked": n})
     _bump()
     st.toast(f"Marked {n} athlete(s). Anyone on the sick list was marked Sick.", icon=":material/done_all:")
 
 
 def _add_makeup(d, sid, key, kind_key):
-    if not ui.user():
-        return
+    user = ui.user()
     aid = st.session_state.get(key)
     if not aid:
         return
     with db.session() as s:
-        res = logic.book(s, aid, sid, d, kind=st.session_state.get(kind_key, "makeup"), source="staff", override=True)
+        if reason := _allowed(s, user, d, sid):
+            st.toast(reason, icon=":material/lock:")
+            return
+        kind = st.session_state.get(kind_key, "makeup")
+        res = logic.book(s, aid, sid, d, kind=kind, source="staff", override=True)
         name = s.get(Athlete, aid).name
+        auth.audit(s, user.get("name"), user.get("role"), "booking.makeup_add", name,
+                   {"date": str(d), "session": sid, "kind": kind, "result": res})
     st.toast(f"{name}: {'added' if res == 'booked' else res}", icon=":material/person_add:")
 
 
@@ -123,7 +156,7 @@ def render():
 
                 notes = []
                 if r["cancelled"]:
-                    notes.append("**Cancelled:** " + ", ".join(f"{a.name} ({b.reason or 'no reason'})"
+                    notes.append("**Cancelled:** " + ", ".join(f"{a.name} ({ui.md(b.reason) or 'no reason'})"
                                                                for a, b in r["cancelled"]))
                 if r["waitlist"]:
                     notes.append("**Waitlist:** " + ", ".join(f"{i + 1}. {a.name}" for i, (a, _) in enumerate(r["waitlist"])))

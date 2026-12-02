@@ -32,29 +32,40 @@ def audit(s, actor: str, role: str | None, action: str, target: str = "", detail
                    detail=json.dumps(detail) if isinstance(detail, (dict, list)) else detail))
 
 
+GENERIC_FAIL = ("Wrong username or password, or the account is temporarily locked after too many attempts. "
+                "Try again in 15 minutes or ask the admin.")
+_DUMMY_HASH = _ph.hash("timing-equaliser-not-a-password")
+
+
+def is_locked(u: User) -> bool:
+    return bool(u.locked_until and u.locked_until > utcnow())
+
+
 def authenticate(s, username: str, password: str) -> tuple[User | None, str]:
+    """Same message for unknown user, wrong password, locked or disabled (no account enumeration),
+    and an argon2 verify on every path so response time doesn't reveal which usernames exist."""
     username = (username or "").strip()
     u = s.scalar(select(User).where(func.lower(User.username) == username.lower()))
     if u is None:
-        audit(s, username or "?", None, "login.failure", detail="unknown user")
-        return None, "Wrong username or password."
+        verify_password(_DUMMY_HASH, password or "")
+        audit(s, (username or "?")[:60], None, "login.failure", detail="unknown user")
+        return None, GENERIC_FAIL
+    ok = verify_password(u.password_hash, password or "")
+    now = utcnow()
     if not u.active:
         audit(s, u.full_name, u.role, "login.failure", detail="disabled")
-        return None, "This account is disabled. Ask the admin."
-    now = utcnow()
-    if u.locked_until and u.locked_until > now:
-        mins = max(1, int((u.locked_until - now).total_seconds() // 60) + 1)
+        return None, GENERIC_FAIL
+    if is_locked(u):
         audit(s, u.full_name, u.role, "login.failure", detail="locked")
-        return None, f"Too many failed attempts. Try again in {mins} minute(s), or ask the admin to unlock it."
-    if not verify_password(u.password_hash, password or ""):
-        u.failed_attempts += 1
+        return None, GENERIC_FAIL
+    if not ok:
+        u.failed_attempts = (u.failed_attempts or 0) + 1
         audit(s, u.full_name, u.role, "login.failure", detail=f"attempt {u.failed_attempts}")
         if u.failed_attempts >= MAX_FAILED:
             u.locked_until = now + LOCK_FOR
             u.failed_attempts = 0
-            return None, f"Too many failed attempts. Locked for {int(LOCK_FOR.total_seconds() // 60)} minutes."
-        left = MAX_FAILED - u.failed_attempts
-        return None, "Wrong username or password." + (f" {left} attempt(s) left." if left <= 2 else "")
+            audit(s, u.full_name, u.role, "account.locked", detail=f"{int(LOCK_FOR.total_seconds() // 60)} min")
+        return None, GENERIC_FAIL
     u.failed_attempts = 0
     u.locked_until = None
     u.last_login_at = utcnow()
@@ -62,9 +73,35 @@ def authenticate(s, username: str, password: str) -> tuple[User | None, str]:
     return u, ""
 
 
+_COMMON = {
+    "password", "password1", "password12", "password123", "passw0rd", "12345678", "123456789", "1234567890",
+    "11111111", "00000000", "87654321", "qwerty123", "qwertyuiop", "1q2w3e4r", "abc12345", "abcd1234",
+    "iloveyou", "letmein1", "welcome1", "welcome123", "admin123", "administrator", "changeme", "football",
+    "sunshine", "princess", "trustno1", "athletics", "athletics1", "tntathletics", "tnt12345", "tntacademy",
+    "qatar123", "qatar2026", "doha2026", "doha1234", "demo1234", "coach123", "coaching", "training",
+}
+
+
+def password_problem(pw: str, username: str = "", name: str = "") -> str | None:
+    """Return why a password is too weak, or None if it's acceptable."""
+    pw = pw or ""
+    low = pw.lower()
+    if len(pw) < MIN_PASSWORD:
+        return f"Use at least {MIN_PASSWORD} characters."
+    if low in _COMMON or low.rstrip("!.1") in _COMMON:
+        return "That password is too common. Pick something less guessable."
+    if len(set(pw)) <= 2:
+        return "Use a mix of characters."
+    for part in [username] + (name or "").split():
+        if part and len(part) >= 3 and part.lower() in low:
+            return "Don't include your name or username in the password."
+    return None
+
+
 def create_user(s, username: str, full_name: str, role: str, password: str, coach_id=None, is_sample=False) -> User:
-    if len(password) < MIN_PASSWORD:
-        raise ValueError(f"Password must be at least {MIN_PASSWORD} characters.")
+    problem = None if is_sample else password_problem(password, username, full_name)
+    if problem:
+        raise ValueError(problem)
     if s.scalar(select(User.id).where(func.lower(User.username) == username.strip().lower())):
         raise ValueError("That username is taken.")
     u = User(username=username.strip(), full_name=full_name.strip(), role=role, coach_id=coach_id,

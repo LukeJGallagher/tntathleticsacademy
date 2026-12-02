@@ -62,7 +62,11 @@ def render():
         sections = {"Club": lambda: _general(cfg), "Lists": lambda: _lists(cfg),
                     "Billing & booking rules": lambda: _rules(cfg),
                     "Staff logins": lambda: _staff(s), "Coaches": lambda: _coaches(s), "Backup": lambda: _backup(s),
-                    "Audit log": lambda: _audit(s), "Demo data": lambda: _demo(s, cfg)}
+                    "Audit log": lambda: _audit(s)}
+        if ui.demo_mode():  # never offer sample data (and its public demo logins) on a real deployment
+            sections["Demo data"] = lambda: _demo(s, cfg)
+        elif sample.has_sample(s):
+            sections["Demo data"] = lambda: _demo(s, cfg)  # only to let an admin remove leftovers
         sections[ui.tabs(list(sections), key="set_tab")]()
 
 
@@ -75,8 +79,10 @@ def _general(cfg):
                      help="Placeholders: {guardian} {athlete} {club} {due_date} {left} {status_text}")
         st.text_area("Check-in message (missed training)", cfg["followup_template"], key="set_followup_template", height=90,
                      help="Placeholders: {guardian} {athlete} {club} {last_seen}")
+        st.text_area("Privacy notice (shown to parents on the sign-in and booking pages)", cfg["privacy_notice"],
+                     key="set_privacy_notice", height=120)
         st.form_submit_button("Save", type="primary", on_click=_save_settings,
-                              args=([k for k, _ in GENERAL] + ["reminder_template", "followup_template"],))
+                              args=([k for k, _ in GENERAL] + ["reminder_template", "followup_template", "privacy_notice"],))
 
 
 def _recategorise():
@@ -174,15 +180,15 @@ def _user_action(uid, action):
                 ui.revoke_user_sessions(s, u.id)
             auth.audit(s, *_me(), "user.enable" if u.active else "user.disable", u.username)
         elif action == "unlock":
-            u.failed_attempts = 0
+            u.failed_attempts, u.locked_until = 0, None
             auth.audit(s, *_me(), "user.unlock", u.username)
         elif action == "reset":
             pw = st.session_state.get(f"pw_{uid}") or ""
-            if len(pw) < auth.MIN_PASSWORD:
-                st.toast(f"Password must be {auth.MIN_PASSWORD}+ characters.")
+            if problem := auth.password_problem(pw, u.username, u.full_name):
+                st.toast(problem)
                 return
             u.password_hash = auth.hash_password(pw)
-            u.failed_attempts = 0
+            u.failed_attempts, u.locked_until = 0, None
             u.must_change_password = u.id != me.get("id")
             if u.id != me.get("id"):
                 ui.revoke_user_sessions(s, u.id)
@@ -195,7 +201,8 @@ def _staff(s):
     users = s.scalars(select(User).order_by(User.role, User.full_name)).all()
     st.dataframe(pd.DataFrame([{"Name": u.full_name, "Username": u.username, "Role": u.role.title(),
                                 "Coach profile": u.coach.name if u.coach else "", "Active": u.active,
-                                "Locked": u.failed_attempts >= auth.MAX_FAILED, "Last sign-in": u.last_login_at} for u in users]),
+                                "Locked": auth.is_locked(u), "Temporary password": bool(u.must_change_password),
+                                "Last sign-in": u.last_login_at} for u in users]),
                  hide_index=True, width="stretch")
     with st.expander("Add a login", icon=":material/person_add:"):
         coaches = logic.list_coaches(s)
@@ -217,7 +224,7 @@ def _staff(s):
         c[0].text_input("New password", type="password", key=f"pw_{uid}")
         c[1].button("Set password", on_click=_user_action, args=(uid, "reset"), width="stretch")
         c[2].button("Unlock", on_click=_user_action, args=(uid, "unlock"), width="stretch",
-                    disabled=u.failed_attempts < auth.MAX_FAILED)
+                    disabled=not auth.is_locked(u))
         c[3].button("Disable" if u.active else "Enable", on_click=_user_action, args=(uid, "toggle"), width="stretch")
 
 
@@ -301,10 +308,11 @@ def _backup(s):
                 "goes into one ZIP file. Keep it somewhere safe: it holds personal and medical data.")
     if st.button("Prepare backup", icon=":material/backup:"):
         st.session_state["bk_zip"] = backup.make_backup(s)
-        auth.audit(s, *_me(), "backup.download")
+        auth.audit(s, *_me(), "backup.prepare")
     if z := st.session_state.get("bk_zip"):
         st.download_button("Download backup ZIP", z, f"rollcall_backup_{datetime.now():%Y%m%d_%H%M}.zip",
-                           "application/zip", type="primary", icon=":material/download:")
+                           "application/zip", type="primary", icon=":material/download:",
+                       on_click=ui.log_export, args=("settings:download_backup_zip",))
     st.divider()
     st.markdown("**Restore from a backup.** This **replaces all current data** with the backup.")
     up = st.file_uploader("Backup ZIP", type=["zip"], key="restore_file")
@@ -342,8 +350,12 @@ def _demo(s, cfg):
     has = sample.has_sample(s)
     st.markdown("Sample data is fictional and flagged, so it can be removed without touching real records. "
                 f"Demo logins use the password `{sample.DEMO_PASSWORD}`.")
+    demo = ui.demo_mode()
+    if not demo:
+        st.warning("Leftover sample data (and possibly sample logins with a public demo password) is in this "
+                   "database. Remove it.", icon=":material/warning:")
     c = st.columns(3)
-    if c[0].button("Reset demo data", disabled=not has, help="Remove and reload: handy between testers",
+    if demo and c[0].button("Reset demo data", disabled=not has, help="Remove and reload: handy between testers",
                    icon=":material/refresh:"):
         sample.remove_sample(s, keep_logins=True)
         sample.load_sample(s, cfg)
@@ -358,7 +370,7 @@ def _demo(s, cfg):
             sample.remove_sample(s)
             auth.audit(s, *_me(), "sample.remove")
             st.toast("Sample data removed")
-    if c[2].button("Load sample data", disabled=has, icon=":material/add:"):
+    if demo and c[2].button("Load sample data", disabled=has, icon=":material/add:"):
         sample.load_sample(s, cfg)
         auth.audit(s, *_me(), "sample.load")
         st.toast("Sample data loaded")

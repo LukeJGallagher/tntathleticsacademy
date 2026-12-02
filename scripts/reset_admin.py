@@ -17,8 +17,8 @@ from db import StaffSession, User, utcnow  # noqa: E402
 if len(sys.argv) != 3:
     sys.exit(__doc__)
 username, password = sys.argv[1], sys.argv[2]
-if len(password) < auth.MIN_PASSWORD:
-    sys.exit(f"Password must be at least {auth.MIN_PASSWORD} characters.")
+if problem := auth.password_problem(password, username):
+    sys.exit(problem)
 
 with db.session() as s:
     u = s.scalar(select(User).where(func.lower(User.username) == username.lower()))

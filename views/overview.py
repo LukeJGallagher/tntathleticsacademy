@@ -84,7 +84,7 @@ def render():
                     overdue = ev.expected_return and ev.expected_return < d
                     tag = ui.badge("Return overdue", "red") if overdue else ui.badge(
                         f"Back {logic.fmt_date(ev.expected_return)}" if ev.expected_return else "Return date not set", "gray")
-                    st.markdown(f"**{a.name}** · {ev.kind}: {ev.description or ''}  {tag}")
+                    st.markdown(f"**{a.name}** · {ui.md(ev.kind)}: {ui.md(ev.description)}  {tag}")
 
         with right:
             with st.container(border=True):

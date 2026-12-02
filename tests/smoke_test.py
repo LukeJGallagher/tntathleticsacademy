@@ -238,6 +238,65 @@ for st_ in ({"rp_tab": "Register"}, {"rp_who": who}):
     at = page("reports", ADMIN, state=st_).run()
     check(at, f"admin · reports {st_}")
 
+# 6f. Security guardrails (Dec 2026)
+import pandas as pd  # noqa: E402
+import auth  # noqa: E402
+import ui  # noqa: E402
+evil = "Fever ![x](http://evil.example/p.png) [click](http://evil.example) <script>alert(1)</script>"
+safe = ui.md(evil)
+assert "](" not in safe.replace("\\]\\(", "") and "<script>" not in safe, safe
+assert "<script>" not in ui.h("<script>") and "&lt;script&gt;" in ui.h("<script>")
+exp = ui.safe_export(pd.DataFrame({"Athlete": ["=HYPERLINK(\"http://x\")", "+1", "Normal", "@SUM(A1)"], "n": [1, 2, 3, 4]}))
+assert list(exp["Athlete"]) == ["'=HYPERLINK(\"http://x\")", "'+1", "Normal", "'@SUM(A1)"]
+assert auth.password_problem("password1") and auth.password_problem("brendan2026", "brendan")
+assert auth.password_problem("short") and auth.password_problem("aaaaaaaaaa")
+assert auth.password_problem("Kx9!track-Doha", "brendan", "Brendan Tammo") is None
+_prev = os.environ.pop("DEMO_MODE")
+assert ui.demo_mode() is False, "demo mode must be off unless DEMO_MODE=1"
+os.environ["DEMO_MODE"] = _prev
+with db.session() as s:
+    victim = s.scalar(select(db.Athlete).where(db.Athlete.is_sample.is_(True)))
+    vid = victim.id
+    counts = logic.delete_athlete(s, vid)
+    assert s.get(db.Athlete, vid) is None
+    assert not s.scalar(select(func.count()).select_from(db.Attendance).where(db.Attendance.athlete_id == vid))
+    s.rollback()
+print(f"ok   guardrails: markdown/html escaping, formula-safe exports, password rules, demo off by default, "
+      f"delete athlete ({sum(counts.values())} linked rows)")
+
+# 6g. Dec 2026 security audit fixes
+import backup  # noqa: E402
+with db.session() as s:
+    # same message for unknown user and wrong password (no enumeration)
+    _, m1 = auth.authenticate(s, "nobody-here", "x")
+    _, m2 = auth.authenticate(s, "tom", "definitely-wrong")
+    assert m1 == m2 == auth.GENERIC_FAIL
+    # lock, then admin unlock really unlocks
+    for _ in range(auth.MAX_FAILED):
+        auth.authenticate(s, "nadia", "wrong-password")
+    nadia = s.scalar(select(db.User).where(db.User.username == "nadia"))
+    assert auth.is_locked(nadia)
+    nadia.failed_attempts, nadia.locked_until = 0, None
+    assert not auth.is_locked(nadia)
+    # backups never contain sign-in tokens; restore keeps the audit log and signs everyone out
+    z = backup.make_backup(s)
+    assert "staff_sessions" not in backup.read_manifest(z)["tables"]
+    n_audit = s.scalar(select(func.count()).select_from(db.AuditLog))
+    s.add(db.StaffSession(token_hash="x" * 64, user_id=nadia.id))
+    s.flush()
+    backup.restore_backup(s, z)
+    assert s.scalar(select(func.count()).select_from(db.AuditLog)) >= n_audit
+    assert s.scalar(select(func.count()).select_from(db.StaffSession)) == 0
+    # parents can only undo a real cancellation
+    cfg = db.get_settings(s)
+    d = logic.today(cfg)
+    sess = [x for x in logic.list_sessions(s, ADMIN, cfg) if x.athletes][0]
+    nd = d + _dt.timedelta(days=(sess.weekday - d.weekday()) % 7 or 7)
+    kid = sess.athletes[0]
+    assert logic.reinstate(s, kid.id, sess.id, nd, staff=False) == "none"
+    s.rollback()
+print("ok   audit fixes: uniform login errors, unlock works, backups exclude sessions, restore keeps audit, waitlist")
+
 # 7. Regression tests for the Nov 2026 code audit
 import auth  # noqa: E402
 import backup  # noqa: E402

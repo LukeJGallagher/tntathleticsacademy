@@ -353,5 +353,50 @@ with db.session() as s:
     print("ok   audit#2 old make-up booking doesn't grant coach visibility")
     s.rollback()
 
+# 8. Forgotten admin password, from the sign-in page
+def try_reset(token, username, new="Kx9!track-Doha", again=None):
+    at = AppTest.from_file("app.py", default_timeout=60).run()
+    at.text_input(key="rs_token").input(token)
+    at.text_input(key="rs_user").input(username)
+    at.text_input(key="rs_new").input(new)
+    at.text_input(key="rs_again").input(new if again is None else again)
+    next(b for b in at.button if b.label == "Reset password and sign in").click().run()
+    check(at, f"password reset form ({username})")
+    return at
+
+
+def owner_ok(pw):
+    with db.session() as s:
+        return auth.verify_password(s.scalar(select(db.User.password_hash).where(db.User.username == "owner2")), pw)
+
+
+os.environ.pop("SETUP_TOKEN", None)
+at = AppTest.from_file("app.py", default_timeout=60).run()
+assert not any(b.label == "Reset password and sign in" for b in at.button), "no token configured → no reset form"
+os.environ["SETUP_TOKEN"] = "smoke-setup-token"
+at = try_reset("wrong", "owner2")
+assert any("setup code" in e.value for e in at.error) and owner_ok("longpassword1")
+at = try_reset("smoke-setup-token", "tom")
+assert any("owner2" in e.value for e in at.error), "coach refused; admin usernames shown to the code holder"
+at = try_reset("smoke-setup-token", "owner2", again="different-1")
+assert any("match" in e.value for e in at.error) and owner_ok("longpassword1")
+with db.session() as s:
+    o = s.scalar(select(db.User).where(db.User.username == "owner2"))
+    o.locked_until = db.utcnow() + auth.LOCK_FOR
+    old = [x.id for x in s.scalars(select(db.StaffSession).where(db.StaffSession.user_id == o.id,
+                                                                db.StaffSession.revoked_at.is_(None)))]
+assert old
+at = try_reset("smoke-setup-token", "OWNER2")
+assert at.session_state["auth"]["token"] and owner_ok("Kx9!track-Doha")
+with db.session() as s:
+    assert not auth.is_locked(s.scalar(select(db.User).where(db.User.username == "owner2")))
+    assert all(s.get(db.StaffSession, i).revoked_at for i in old)
+for _ in range(5):
+    at = try_reset("wrong", "owner2")
+at = try_reset("smoke-setup-token", "owner2", new="Another9!track")
+assert any("Too many attempts" in e.value for e in at.error) and not owner_ok("Another9!track")
+os.environ.pop("SETUP_TOKEN")
+print("ok   admin password reset: needs the setup code, admins only, unlocks, ends old sessions, throttled")
+
 print("\nALL PASSED" if not FAIL else f"\n{len(FAIL)} FAILED: {FAIL}")
 sys.exit(1 if FAIL else 0)

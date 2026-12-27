@@ -3,12 +3,14 @@ import hmac
 from datetime import datetime, timedelta
 
 import streamlit as st
+from sqlalchemy import select
 
 import auth
 import db
 import logic
 import sample
 import ui
+from db import User
 
 MAX_PARENT_TRIES = 10
 
@@ -17,8 +19,8 @@ MAX_PARENT_TRIES = 10
 # Per visitor IP (st.context.ip_address) with a higher global ceiling as a backstop.
 _FAILS: dict[str, list[datetime]] = {}
 WINDOW = timedelta(minutes=10)
-PER_IP_MAX = {"staff": 10, "code": 10}
-GLOBAL_MAX = {"staff": 60, "code": 40}
+PER_IP_MAX = {"staff": 10, "code": 10, "reset": 5}
+GLOBAL_MAX = {"staff": 60, "code": 40, "reset": 20}
 
 
 def _ip() -> str:
@@ -111,6 +113,64 @@ def _create_admin():
     ui.sign_in(uid)
 
 
+def _reset_admin():
+    """Forgotten admin password: the SETUP_TOKEN secret proves ownership. Admin logins only; with no token
+    configured there is no reset (unlike first-run setup, which local SQLite allows without one)."""
+    g = st.session_state.get
+    if _blocked("reset"):
+        st.session_state["reset_error"] = "Too many attempts. Please wait 10 minutes and try again."
+        return
+    token = (db.secret("SETUP_TOKEN") or "").strip()
+    username = (g("rs_user") or "").strip()
+    if not token or not hmac.compare_digest(token.encode(), (g("rs_token") or "").strip().encode()):
+        _fail("reset")
+        with db.session() as s:
+            auth.audit(s, (username or "?")[:60], None, "password.reset_failed", detail="wrong setup code")
+        st.session_state["reset_error"] = "That setup code isn't right."
+        return
+    new = g("rs_new") or ""
+    with db.session() as s:
+        admins = s.scalars(select(User).where(User.role == "admin", User.active.is_(True))).all()
+        u = next((a for a in admins if a.username.lower() == username.lower()), None)
+        if u is None:  # the code was right, so this is the owner: tell them the usernames
+            st.session_state["reset_error"] = ("No active admin has that username. Admin usernames: "
+                                               + ", ".join(ui.md(a.username) for a in admins))
+            return
+        if new != (g("rs_again") or ""):
+            st.session_state["reset_error"] = "Passwords don't match."
+            return
+        if problem := auth.password_problem(new, u.username, u.full_name):
+            st.session_state["reset_error"] = problem
+            return
+        u.password_hash = auth.hash_password(new)
+        u.failed_attempts, u.locked_until, u.must_change_password = 0, None, False
+        ui.revoke_user_sessions(s, u.id)
+        auth.audit(s, u.full_name, u.role, "user.password_reset", u.username, "sign-in page, setup code")
+        uid = u.id
+    ui.sign_in(uid)  # after commit
+
+
+def _forgot_password():
+    with st.expander("Forgot your password?", icon=":material/lock_reset:"):
+        st.markdown("**Coaches:** ask the academy admin to set you a temporary password.")
+        if not db.secret("SETUP_TOKEN"):
+            st.markdown("**Admin:** to reset yours here, add a `SETUP_TOKEN` (any long random phrase) to the "
+                        "app's secrets, reboot the app, then come back to this page.")
+            return
+        st.markdown("**Admin:** enter the setup code from the app's secrets (`SETUP_TOKEN`) and a new password. "
+                    "This also unlocks the account.")
+        with st.form("admin_reset"):
+            st.text_input("Setup code", type="password", key="rs_token", autocomplete="off")
+            st.text_input("Admin username", key="rs_user", autocomplete="username")
+            st.text_input(f"New password ({auth.MIN_PASSWORD}+ characters)", type="password", key="rs_new",
+                          autocomplete="new-password")
+            st.text_input("New password again", type="password", key="rs_again", autocomplete="new-password")
+            st.form_submit_button("Reset password and sign in", type="primary", width="stretch",
+                                  on_click=_reset_admin)
+        if err := st.session_state.pop("reset_error", None):
+            st.error(err)
+
+
 def render():
     with db.session() as s:
         cfg = db.get_settings(s)
@@ -152,8 +212,9 @@ def render():
             st.form_submit_button("Sign in", type="primary", width="stretch", on_click=_staff_login)
         if err := st.session_state.pop("login_error", None):
             st.error(err)
+        _forgot_password()
 
-    with right, st.container(border=True):
+    with right,st.container(border=True):
         st.subheader(":material/family_restroom: Parents")
         st.caption("Book sessions, cancel, or tell us your child is sick")
         with st.form("parent_login"):

@@ -94,6 +94,9 @@ endpoint); until then use *Check payment* or Import.
 
 - First admin on a real database needs the `SETUP_TOKEN` secret. Demo mode (sample data + public demo
   logins) only runs with `DEMO_MODE = "1"` and can never be loaded into a real deployment.
+- Forgotten admin password: sign-in page → *Forgot your password?* → enter `SETUP_TOKEN`, username and a new
+  password (5 wrong codes per address in 10 minutes blocks it; every attempt with a wrong code and every reset is
+  audited). Keep the token long, random and private: whoever has it can take over an admin login.
 - Supabase: the app enables RLS and revokes the public API roles on every start; also switch off the Data API.
 - Staff passwords: argon2id; common passwords and ones containing the name/username refused; temporary
   passwords must be changed before anything else opens. 5 failed attempts locks the account for 15 minutes
